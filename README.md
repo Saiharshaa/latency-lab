@@ -35,6 +35,9 @@ kernel (non-blocking `read` in a loop) lands in between, at 0.8–1.5 µs.
 
 ![ladder](results/ladder.png)
 
+The same cliff shows up on x86. GitHub's CI runner (an Azure VM, TSC timer at 0.4 ns resolution) measures SPSC spin at
+**80 ns** p50 and futex spin at 90 ns, against **13–20 µs** for every blocking transport.
+
 **2. Pinning made blocking transports ~10× slower.** UDP with a blocking receive went from 1.4 µs unpinned to 13 µs
 pinned. When the scheduler is free, Linux wakes the receiver *on the sender's core*: cheap and cache-hot. Pinning
 forbids that, so every wakeup becomes a cross-core interrupt to a core that has gone idle. Pinning pays only when the
