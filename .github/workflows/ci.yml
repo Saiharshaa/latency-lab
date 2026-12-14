@@ -1,0 +1,29 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} && cmake --build build -j
+      - run: ctest --test-dir build --output-on-failure
+      - name: ThreadSanitizer on the SPSC queue
+        run: cmake -S . -B build-tsan -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DLL_TSAN=ON && cmake --build build-tsan -j --target test_spsc && ./build-tsan/test_spsc
+  smoke-x86:
+    # Real x86-64 numbers (TSC timer) for comparison with the Apple-silicon VM results. Shared cloud runner:
+    # good for "does it work, and roughly how fast", not for publishing tails.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build && cmake --build build -j --target pingpong
+      - name: every transport, 200k round trips
+        run: |
+          for t in spsc futex eventfd pipe unix udp; do for w in spin block; do
+            ./build/pingpong --transport $t --wait $w --cpus 0,1 --iters 200000 --warmup 20000 \
+              | python3 -c "import json,sys; d=json.load(sys.stdin); print(f\"{d['transport']:8} {d['wait']:5} p50={d['p50']:>6} p99={d['p99']:>7} p99.99={d['p9999']:>8} res={d['resolution_ns']}ns err={d['errors']}\")"
+          done; done
+      - run: python3 audit/lowlat_audit.py --cpus 1 || true
+      - run: pip install -q pytest && python3 -m pytest -q tests/test_audit.py
