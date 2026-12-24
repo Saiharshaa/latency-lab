@@ -133,7 +133,11 @@ struct FdChannel : Channel {
     }
     void nonblock_reads() {
         if (!spin) return;
-        for (int f : rfd) fcntl(f, F_SETFL, fcntl(f, F_GETFL) | O_NONBLOCK);
+        for (int f : rfd) {
+            // if this failed silently, a "spin" run would measure blocking reads
+            const int fl = fcntl(f, F_GETFL);
+            if (fl < 0 || fcntl(f, F_SETFL, fl | O_NONBLOCK)) die("fcntl(O_NONBLOCK)");
+        }
     }
     void send(int side, uint64_t v) override {
         if (write(wfd[side], &v, sizeof v) != sizeof v) die("write");
@@ -181,6 +185,7 @@ std::unique_ptr<Channel> make_channel(const Opts& o) {
         e->wfd[0] = ab; e->rfd[1] = ab;
         e->wfd[1] = ba; e->rfd[0] = dup(ba);
         e->rfd[1] = dup(ab);
+        if (e->rfd[0] < 0 || e->rfd[1] < 0) die("dup");
         e->nonblock_reads();
         return e;
     } else if (t == "unix") {
@@ -198,7 +203,7 @@ std::unique_ptr<Channel> make_channel(const Opts& o) {
             addr[i].sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             if (bind(s[i], reinterpret_cast<sockaddr*>(&addr[i]), sizeof addr[i])) die("bind");
             socklen_t len = sizeof addr[i];
-            getsockname(s[i], reinterpret_cast<sockaddr*>(&addr[i]), &len);
+            if (getsockname(s[i], reinterpret_cast<sockaddr*>(&addr[i]), &len)) die("getsockname");
         }
         for (int i = 0; i < 2; ++i)
             if (connect(s[i], reinterpret_cast<sockaddr*>(&addr[1 - i]), sizeof addr[1 - i])) die("connect");
@@ -207,6 +212,7 @@ std::unique_ptr<Channel> make_channel(const Opts& o) {
     } else {
         die("unknown transport " + t);
     }
+    if (c->rfd[0] < 0 || c->rfd[1] < 0) die("dup");
     c->nonblock_reads();
     return c;
 }
@@ -218,12 +224,13 @@ void setup_thread(int cpu, const Opts& o) {
         cpu_set_t set;
         CPU_ZERO(&set);
         CPU_SET(cpu, &set);
-        if (pthread_setaffinity_np(pthread_self(), sizeof set, &set)) die("setaffinity");
+        // pthread_* return the error number instead of setting errno; hand it to die() so the reason is printed
+        if ((errno = pthread_setaffinity_np(pthread_self(), sizeof set, &set))) die("setaffinity");
     }
     if (o.sched == "fifo") {
         sched_param p{};
         p.sched_priority = o.prio;
-        if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &p)) die("SCHED_FIFO (needs CAP_SYS_NICE)");
+        if ((errno = pthread_setschedparam(pthread_self(), SCHED_FIFO, &p))) die("SCHED_FIFO (needs CAP_SYS_NICE)");
     }
     volatile char stack[64 * 1024];  // prefault the stack we'll use so the hot loop never page-faults
     for (size_t i = 0; i < sizeof stack; i += 4096) stack[i] = 0;
@@ -282,13 +289,14 @@ int main(int argc, char** argv) {
     // --batch K times K back-to-back round trips per sample and records the per-trip average. That beats the
     // counter's resolution (42 ns on Apple silicon) for *typical* latency, at the cost of hiding the tail.
     for (uint64_t i = 0; i < total; i += o.batch) {
+        const uint64_t n = std::min(o.batch, total - i);  // the last batch is short when batch doesn't divide total
         const uint64_t t0 = ll::ticks();
-        for (uint64_t k = 0; k < o.batch && i + k < total; ++k) {
+        for (uint64_t k = 0; k < n; ++k) {
             ch->send(0, i + k);
             if (ch->recv(0) != i + k) ++errors;
         }
         const uint64_t t1 = ll::ticks();
-        if (i >= o.warmup) hist->record(uint64_t(double(t1 - t0) * nspt / double(o.batch) + 0.5));
+        if (i >= o.warmup) hist->record(uint64_t(double(t1 - t0) * nspt / double(n) + 0.5));
     }
     const double wall_s = double(ll::mono_ns() - wall0) / 1e9;
     b.join();
