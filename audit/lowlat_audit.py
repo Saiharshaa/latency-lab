@@ -123,7 +123,9 @@ def checks(hot_cpus):
 
     # Isolation
     iso = parse_cpulist(read("/sys/devices/system/cpu/isolated", ""))
-    nohz = parse_cpulist(read("/sys/devices/system/cpu/nohz_full", ""))
+    # Kernels from 4.2 until late 2025 print the literal "(null)" here when nohz_full= isn't set.
+    nohz_raw = read("/sys/devices/system/cpu/nohz_full", "")
+    nohz = parse_cpulist("" if nohz_raw == "(null)" else nohz_raw)
     rcu = cmdline_param("rcu_nocbs")
     target = hot_cpus or iso
     missing = sorted(target - iso) if target else []
