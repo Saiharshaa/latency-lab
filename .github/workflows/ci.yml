@@ -21,6 +21,7 @@ jobs:
       - run: cmake -S . -B build && cmake --build build -j --target pingpong
       - name: every transport, 200k round trips
         run: |
+          set -o pipefail  # without it only the python formatter's exit status counts and err>0 can't fail the job
           for t in spsc futex eventfd pipe unix udp; do for w in spin block; do
             ./build/pingpong --transport $t --wait $w --cpus 0,1 --iters 200000 --warmup 20000 \
               | python3 -c "import json,sys; d=json.load(sys.stdin); print(f\"{d['transport']:8} {d['wait']:5} p50={d['p50']:>6} p99={d['p99']:>7} p99.99={d['p9999']:>8} res={d['resolution_ns']}ns err={d['errors']}\")"
